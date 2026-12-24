@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -198,6 +199,62 @@ static void v4l2m2m_destroy(void *data)
 	bfree(enc);
 }
 
+/*
+ * FFmpeg's V4L2 M2M wrapper sets the bit rate but never the bit-rate mode, and
+ * apple-ave defaults to constant quality, which ignores the bit rate. Select
+ * CBR on the device FFmpeg just opened, before its first frame starts the
+ * session. FFmpeg does not expose the descriptor, so look for the /dev/video*
+ * ones that were not open before avcodec_open2().
+ */
+#define V4L2M2M_MAX_FDS 4096
+
+static bool fd_is_video_device(const char *name)
+{
+	char path[64], target[64];
+	ssize_t len;
+
+	snprintf(path, sizeof(path), "/proc/self/fd/%.20s", name);
+	len = readlink(path, target, sizeof(target) - 1);
+	if (len <= 0)
+		return false;
+	target[len] = '\0';
+	return strncmp(target, "/dev/video", 10) == 0;
+}
+
+static void video_fds_snapshot(bool *open_fds)
+{
+	DIR *dir = opendir("/proc/self/fd");
+	struct dirent *entry;
+
+	if (!dir)
+		return;
+	while ((entry = readdir(dir))) {
+		int fd = atoi(entry->d_name);
+		if (fd > 0 && fd < V4L2M2M_MAX_FDS &&
+		    fd_is_video_device(entry->d_name))
+			open_fds[fd] = true;
+	}
+	closedir(dir);
+}
+
+static bool v4l2m2m_select_cbr(const bool *before)
+{
+	bool after[V4L2M2M_MAX_FDS] = {false};
+	bool ok = false;
+
+	video_fds_snapshot(after);
+	for (int fd = 0; fd < V4L2M2M_MAX_FDS; fd++) {
+		struct v4l2_control mode = {
+			.id = V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
+			.value = V4L2_MPEG_VIDEO_BITRATE_MODE_CBR,
+		};
+		if (after[fd] && !before[fd] &&
+		    ioctl(fd, VIDIOC_S_CTRL, &mode) == 0)
+			ok = true;
+	}
+	return ok;
+}
+
 static void *v4l2m2m_create_common(obs_data_t *settings, obs_encoder_t *encoder,
 				   bool is_hevc)
 {
@@ -269,6 +326,9 @@ static void *v4l2m2m_create_common(obs_data_t *settings, obs_encoder_t *encoder,
 
 	v4l2m2m_set_colorimetry(enc->ctx, voi);
 
+	bool video_fds[V4L2M2M_MAX_FDS] = {false};
+	video_fds_snapshot(video_fds);
+
 	int ret = avcodec_open2(enc->ctx, codec, NULL);
 	if (ret < 0) {
 		char errbuf[AV_ERROR_MAX_STRING_SIZE];
@@ -277,6 +337,12 @@ static void *v4l2m2m_create_common(obs_data_t *settings, obs_encoder_t *encoder,
 			 codec_name, errbuf);
 		goto fail;
 	}
+
+	if (v4l2m2m_select_cbr(video_fds))
+		v4l2_log(LOG_INFO, enc, "rate control: CBR");
+	else
+		v4l2_log(LOG_WARNING, enc,
+			 "could not select CBR; the driver may ignore the bitrate");
 
 	enc->frame->format = enc->ctx->pix_fmt;
 	enc->frame->width = enc->ctx->width;
