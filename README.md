@@ -1,6 +1,13 @@
 # obs-stuff
 
-My OBS Studio plugins.
+My OBS Studio plugins for Linux on Apple Silicon:
+
+- [system-monitor](#system-monitor): CPU and GPU load in the status bar and a dock;
+- [v4l2m2m](#v4l2m2m): hardware H.264 and HEVC encoding, a patched copy of
+  obs-v4l2m2m.
+
+The OBS setup that uses them is in
+[dotfiles](https://github.com/wierdbytes/dotfiles/tree/master/home/dot_config/obs-studio).
 
 ## system-monitor
 
@@ -45,7 +52,7 @@ MacBook's camera stopped sending frames to OBS just as one started.
    and installs into `~/.config/obs-studio/plugins/obs-system-monitor`.
 
    ```bash
-   git clone git@github.com:wierdbytes/obs-stuff.git
+   git clone https://github.com/wierdbytes/obs-stuff.git
    cd obs-stuff
    system-monitor/install.sh
    ```
@@ -78,3 +85,29 @@ cp ~/.config/obs-studio/{global,user}.ini /tmp/obs-copy/
 cmake --install build --prefix /tmp/obs-copy/plugins
 bwrap --dev-bind / / --bind /tmp/obs-copy ~/.config/obs-studio obs --multi
 ```
+
+## v4l2m2m
+
+Hardware H.264 and HEVC encoders, through FFmpeg's V4L2 M2M wrapper. The plugin
+is written by the [Aurora](https://github.com/aurora-silicon/fedora-aurora/tree/main/packages/obs-v4l2m2m)
+project and licensed under GPL-2.0-or-later (`v4l2m2m/COPYING`). This copy is
+from commit `5599872718a325824a37b059ba964d43d5904f2b`, with one change of
+2026-12-22 in `obs-v4l2m2m.c`: it selects constant bitrate. Without that the
+Apple encoder runs at constant quality and ignores the bitrate set in OBS. To see
+the change alone, run `git show 47e0fc7`.
+
+It needs a kernel with a working encoder driver (`apple-ave` on Apple Silicon).
+Without one the plugin loads, but adds no encoders.
+
+```bash
+sudo pacman -S --needed base-devel ffmpeg obs-studio simde
+v4l2m2m/install.sh
+```
+
+Restart OBS and choose **V4L2 M2M H.264 (Hardware)** in **Settings -> Output**,
+with **Output Mode: Advanced**; Simple mode does not list it. When a stream or a
+recording starts, the OBS log must have the line `rate control: CBR`.
+
+Rebuild it after a major update of OBS or FFmpeg. To take a newer upstream
+version, copy its files over `v4l2m2m/` and apply the change again:
+`git show 47e0fc7 | git apply -3`.
